@@ -494,17 +494,56 @@ func registerGetReceiptDetails(s *server.MCPServer, deps Deps) {
 
 // --- ah_get_order_details ---
 
+// orderCostOverviewQuery fetches the financial breakdown for a delivered order.
+// CostOverview lives on the Fulfillment type; additionalItems covers delivery fee,
+// packaging and savings stamps; settlements.deposits/restitutions cover statiegeld.
+const orderCostOverviewQuery = `query GetOrderCostOverview($orderId: Int!) {
+  orderFulfillment(orderId: $orderId) {
+    costOverview {
+      invoiceId
+      groceryNetPrice { amount }
+      aggregatedTotalBonusDiscount { amount }
+      aggregatedTotalAdditionalItems { amount }
+      aggregatedTotalPriceAfterDelivery { amount }
+      additionalItems {
+        title
+        type
+        price { amount }
+        amount
+        items {
+          title
+          price { amount }
+          amount
+        }
+      }
+      settlements {
+        deposits     { title price { amount } amount }
+        restitutions { title price { amount } amount }
+        serviceMemos { title price { amount } amount }
+      }
+      payments {
+        toBePaid                  { title amount { amount } }
+        aggregatedAlreadyPaidTotal { amount }
+      }
+      refundAmount { amount }
+    }
+  }
+}`
+
 func registerGetOrderDetails(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_order_details",
 		mcp.WithTitleAnnotation("Albert Heijn: Order Details"),
 		mcp.WithDescription(
-			"Get the full item list for a specific Albert Heijn delivery order by its ID. "+
-				"Returns all products with names, quantities, and prices. "+
-				"Get order_id from ah_get_order_history.",
+			"Get the full item list and financial breakdown for a specific Albert Heijn "+
+				"delivery order by its ID. Returns all products with names, quantities, and "+
+				"prices, plus a summary with amount_paid, groceries_total, total_discount, "+
+				"and itemized additional_items (delivery fee, packaging, savings stamps / "+
+				"koopzegels) and deposit_lines (statiegeld charged and returned). "+
+				"Get order_id from ah_get_order_history or ah_get_past_orders.",
 		),
 		mcp.WithString("order_id",
 			mcp.Required(),
-			mcp.Description("Numeric order ID from ah_get_order_history"),
+			mcp.Description("Numeric order ID from ah_get_order_history or ah_get_past_orders"),
 		),
 	)
 	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -529,19 +568,88 @@ func registerGetOrderDetails(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Failed to get order details for %d: %v", orderID, err)), nil
 		}
 
+		// --- shared helper types for cost overview response ---
+
+		type moneyAmount struct {
+			Amount float64 `json:"amount"`
+		}
+		type costLineItem struct {
+			Title  string      `json:"title"`
+			Type   string      `json:"type,omitempty"`
+			Price  moneyAmount `json:"price"`
+			Amount int         `json:"amount,omitempty"`
+			Items  []struct {
+				Title  string      `json:"title"`
+				Price  moneyAmount `json:"price"`
+				Amount int         `json:"amount,omitempty"`
+			} `json:"items,omitempty"`
+		}
+		type paymentLineItem struct {
+			Title  string      `json:"title,omitempty"`
+			Amount moneyAmount `json:"amount"`
+		}
+		type costOverviewResp struct {
+			OrderFulfillment struct {
+				CostOverview struct {
+					InvoiceID                        string      `json:"invoiceId"`
+					GroceryNetPrice                  moneyAmount `json:"groceryNetPrice"`
+					AggregatedTotalBonusDiscount      moneyAmount `json:"aggregatedTotalBonusDiscount"`
+					AggregatedTotalAdditionalItems    moneyAmount `json:"aggregatedTotalAdditionalItems"`
+					AggregatedTotalPriceAfterDelivery moneyAmount `json:"aggregatedTotalPriceAfterDelivery"`
+					AdditionalItems                  []costLineItem `json:"additionalItems"`
+					Settlements                      struct {
+						Deposits     []costLineItem `json:"deposits"`
+						Restitutions []costLineItem `json:"restitutions"`
+						ServiceMemos []costLineItem `json:"serviceMemos"`
+					} `json:"settlements"`
+					Payments struct {
+						ToBePaid                  *paymentLineItem `json:"toBePaid"`
+						AggregatedAlreadyPaidTotal moneyAmount      `json:"aggregatedAlreadyPaidTotal"`
+					} `json:"payments"`
+					RefundAmount moneyAmount `json:"refundAmount"`
+				} `json:"costOverview"`
+			} `json:"orderFulfillment"`
+		}
+
+		// --- result types ---
+
 		type itemEntry struct {
 			ProductID int     `json:"product_id"`
 			Name      string  `json:"name,omitempty"`
 			Quantity  int     `json:"quantity"`
 			Price     float64 `json:"price,omitempty"`
 		}
-		type orderResult struct {
-			ID            string      `json:"id"`
-			State         string      `json:"state"`
-			Items         []itemEntry `json:"items"`
-			TotalPrice    float64     `json:"total_price"`
-			TotalDiscount float64     `json:"total_discount,omitempty"`
+		type additionalItem struct {
+			Description string  `json:"description"`
+			Type        string  `json:"type,omitempty"`
+			Amount      float64 `json:"amount"`
+			Quantity    int     `json:"quantity,omitempty"`
 		}
+		type depositLine struct {
+			Type        string  `json:"type"` // "charged" or "returned"
+			Description string  `json:"description"`
+			Amount      float64 `json:"amount"`
+			Quantity    int     `json:"quantity,omitempty"`
+		}
+		type orderSummary struct {
+			AmountPaid           float64 `json:"amount_paid,omitempty"`
+			GroceriesTotal       float64 `json:"groceries_total,omitempty"`
+			TotalDiscount        float64 `json:"total_discount,omitempty"`
+			TotalAdditionalItems float64 `json:"total_additional_items,omitempty"`
+			InvoiceID            string  `json:"invoice_id,omitempty"`
+		}
+		type orderResult struct {
+			ID              string           `json:"id"`
+			State           string           `json:"state"`
+			Items           []itemEntry      `json:"items"`
+			TotalPrice      float64          `json:"total_price"`
+			TotalDiscount   float64          `json:"total_discount,omitempty"`
+			Summary         *orderSummary    `json:"summary,omitempty"`
+			AdditionalItems []additionalItem `json:"additional_items,omitempty"`
+			DepositLines    []depositLine    `json:"deposit_lines,omitempty"`
+		}
+
+		// --- build product item list ---
 
 		items := make([]itemEntry, 0, len(order.Items))
 		for _, it := range order.Items {
@@ -552,13 +660,85 @@ func registerGetOrderDetails(s *server.MCPServer, deps Deps) {
 			}
 			items = append(items, ie)
 		}
-		return jsonResult(orderResult{
-			ID:            order.ID,
-			State:         order.State,
-			Items:         items,
-			TotalPrice:    order.TotalPrice,
-			TotalDiscount: order.TotalDiscount,
-		})
+
+		result := orderResult{
+			ID:    order.ID,
+			State: order.State,
+			Items: items,
+		}
+
+		// --- fetch financial breakdown via GraphQL (best-effort) ---
+
+		var costResp costOverviewResp
+		vars := map[string]any{"orderId": orderID}
+		if gqlErr := c.DoGraphQL(ctx, orderCostOverviewQuery, vars, &costResp); gqlErr == nil {
+			co := costResp.OrderFulfillment.CostOverview
+
+			summary := &orderSummary{
+				GroceriesTotal:       co.GroceryNetPrice.Amount,
+				TotalDiscount:        co.AggregatedTotalBonusDiscount.Amount,
+				TotalAdditionalItems: co.AggregatedTotalAdditionalItems.Amount,
+				InvoiceID:            co.InvoiceID,
+			}
+
+			// Prefer already-paid total; fall back to price-after-delivery.
+			if co.Payments.AggregatedAlreadyPaidTotal.Amount != 0 {
+				summary.AmountPaid = co.Payments.AggregatedAlreadyPaidTotal.Amount
+			} else {
+				summary.AmountPaid = co.AggregatedTotalPriceAfterDelivery.Amount
+			}
+
+			result.TotalPrice = summary.AmountPaid
+			result.TotalDiscount = summary.TotalDiscount
+			result.Summary = summary
+
+			// Flatten additionalItems (delivery fee, packaging, savings stamps, etc.).
+			// Some line items group sub-items; expand those for full detail.
+			var addItems []additionalItem
+			for _, item := range co.AdditionalItems {
+				if len(item.Items) > 0 {
+					for _, sub := range item.Items {
+						addItems = append(addItems, additionalItem{
+							Description: sub.Title,
+							Amount:      sub.Price.Amount,
+							Quantity:    sub.Amount,
+						})
+					}
+				} else {
+					addItems = append(addItems, additionalItem{
+						Description: item.Title,
+						Type:        item.Type,
+						Amount:      item.Price.Amount,
+						Quantity:    item.Amount,
+					})
+				}
+			}
+			if len(addItems) > 0 {
+				result.AdditionalItems = addItems
+			}
+
+			// Build deposit_lines from settlements.
+			flattenSettlement := func(lines []costLineItem, kind string, out *[]depositLine) {
+				for _, line := range lines {
+					*out = append(*out, depositLine{
+						Type:        kind,
+						Description: line.Title,
+						Amount:      line.Price.Amount,
+						Quantity:    line.Amount,
+					})
+				}
+			}
+
+			var depLines []depositLine
+			flattenSettlement(co.Settlements.Deposits, "returned", &depLines)
+			flattenSettlement(co.Settlements.Restitutions, "restitution", &depLines)
+			flattenSettlement(co.Settlements.ServiceMemos, "service_memo", &depLines)
+			if len(depLines) > 0 {
+				result.DepositLines = depLines
+			}
+		}
+
+		return jsonResult(result)
 	})
 }
 
