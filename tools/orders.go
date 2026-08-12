@@ -65,14 +65,14 @@ func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
 		}
 
 		type orderEntry struct {
-			ID          int     `json:"id"`
-			Date        string  `json:"date,omitempty"`
-			TimeWindow  string  `json:"time_window,omitempty"`
-			TotalPrice  float64 `json:"total_price"`
-			ItemCount   int     `json:"item_count,omitempty"`
-			Status      string  `json:"status"`
-			ShoppingType string `json:"shopping_type,omitempty"`
-			Modifiable  bool    `json:"modifiable"`
+			ID           int     `json:"id"`
+			Date         string  `json:"date,omitempty"`
+			TimeWindow   string  `json:"time_window,omitempty"`
+			TotalPrice   float64 `json:"total_price"`
+			ItemCount    int     `json:"item_count,omitempty"`
+			Status       string  `json:"status"`
+			ShoppingType string  `json:"shopping_type,omitempty"`
+			Modifiable   bool    `json:"modifiable"`
 		}
 		results := make([]orderEntry, 0, len(fulfillments))
 		for i, f := range fulfillments {
@@ -84,13 +84,13 @@ func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
 				date = f.Delivery.Slot.Date
 			}
 			results = append(results, orderEntry{
-				ID:          f.OrderID,
-				Date:        date,
-				TimeWindow:  f.Delivery.Slot.TimeDisplay,
-				TotalPrice:  f.TotalPrice,
-				Status:      f.StatusDescription,
+				ID:           f.OrderID,
+				Date:         date,
+				TimeWindow:   f.Delivery.Slot.TimeDisplay,
+				TotalPrice:   f.TotalPrice,
+				Status:       f.StatusDescription,
 				ShoppingType: f.ShoppingType,
-				Modifiable:  f.Modifiable,
+				Modifiable:   f.Modifiable,
 			})
 		}
 		return jsonResult(results)
@@ -176,8 +176,12 @@ func registerGetPastOrders(s *server.MCPServer, deps Deps) {
 		}
 
 		type orderEntry struct {
-			ID           int     `json:"id"`
-			Date         string  `json:"date,omitempty"`
+			ID   int    `json:"id"`
+			Date string `json:"date,omitempty"`
+			// The delivery day as AH stores it (2026-08-10). `date` reads well to a
+			// person but carries no year, which makes it useless for anything that
+			// has to sort, diff or store a history.
+			DateISO      string  `json:"date_iso,omitempty"`
 			TimeWindow   string  `json:"time_window,omitempty"`
 			TotalPrice   float64 `json:"total_price"`
 			Status       string  `json:"status"`
@@ -195,6 +199,7 @@ func registerGetPastOrders(s *server.MCPServer, deps Deps) {
 			results = append(results, orderEntry{
 				ID:           f.OrderID,
 				Date:         date,
+				DateISO:      f.Delivery.Slot.Date,
 				TimeWindow:   f.Delivery.Slot.TimeDisplay,
 				TotalPrice:   f.TotalPrice.TotalPrice.Amount,
 				Status:       f.StatusDescription,
@@ -254,7 +259,9 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 		type closedResult struct {
 			OrderID  int `json:"orderId"`
 			Delivery struct {
-				Slot struct{ Date string `json:"date"` } `json:"slot"`
+				Slot struct {
+					Date string `json:"date"`
+				} `json:"slot"`
 			} `json:"delivery"`
 		}
 		type closedResp struct {
@@ -591,19 +598,19 @@ func registerGetOrderDetails(s *server.MCPServer, deps Deps) {
 		type costOverviewResp struct {
 			OrderFulfillment struct {
 				CostOverview struct {
-					InvoiceID                        string      `json:"invoiceId"`
-					GroceryNetPrice                  moneyAmount `json:"groceryNetPrice"`
-					AggregatedTotalBonusDiscount      moneyAmount `json:"aggregatedTotalBonusDiscount"`
-					AggregatedTotalAdditionalItems    moneyAmount `json:"aggregatedTotalAdditionalItems"`
-					AggregatedTotalPriceAfterDelivery moneyAmount `json:"aggregatedTotalPriceAfterDelivery"`
-					AdditionalItems                  []costLineItem `json:"additionalItems"`
-					Settlements                      struct {
+					InvoiceID                         string         `json:"invoiceId"`
+					GroceryNetPrice                   moneyAmount    `json:"groceryNetPrice"`
+					AggregatedTotalBonusDiscount      moneyAmount    `json:"aggregatedTotalBonusDiscount"`
+					AggregatedTotalAdditionalItems    moneyAmount    `json:"aggregatedTotalAdditionalItems"`
+					AggregatedTotalPriceAfterDelivery moneyAmount    `json:"aggregatedTotalPriceAfterDelivery"`
+					AdditionalItems                   []costLineItem `json:"additionalItems"`
+					Settlements                       struct {
 						Deposits     []costLineItem `json:"deposits"`
 						Restitutions []costLineItem `json:"restitutions"`
 						ServiceMemos []costLineItem `json:"serviceMemos"`
 					} `json:"settlements"`
 					Payments struct {
-						ToBePaid                  *paymentLineItem `json:"toBePaid"`
+						ToBePaid                   *paymentLineItem `json:"toBePaid"`
 						AggregatedAlreadyPaidTotal moneyAmount      `json:"aggregatedAlreadyPaidTotal"`
 					} `json:"payments"`
 					RefundAmount moneyAmount `json:"refundAmount"`
