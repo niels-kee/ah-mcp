@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ func RegisterProductTools(s *server.MCPServer, deps Deps) {
 	registerGetProduct(s, deps)
 	registerGetProductsBulk(s, deps)
 	registerGetBonusOffers(s, deps)
+	registerGetBonusPeriod(s, deps)
 	registerGetBonusGroupProducts(s, deps)
 	registerGetLastChanceItems(s, deps)
 	registerSearchStores(s, deps)
@@ -209,7 +211,8 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				"Supports optional keyword filter to find e.g. cheese on bonus: set query='kaas'. "+
 				"Group deals (e.g. '2+1 gratis', 'Alle yoghurt 25% korting') have id=0 and a non-empty bonus_segment_id — "+
 				"pass that to ah_get_bonus_group_products to see the individual products in the group. "+
-				"Returns id, bonus_segment_id, title, original_price, bonus_price, discount_percentage, bonus_mechanism.",
+				"Returns id, bonus_segment_id, title, unit, category, original_price, bonus_price, "+
+				"discount_percentage, bonus_mechanism. Use ah_get_bonus_period for the dates these offers run between.",
 		),
 		mcp.WithString("limit",
 			mcp.Description("Maximum number of results to return (default 20)"),
@@ -246,9 +249,14 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 		}
 
 		type item struct {
-			ID                 int     `json:"id,omitempty"`
-			BonusSegmentID     string  `json:"bonus_segment_id,omitempty"`
-			Title              string  `json:"title"`
+			ID             int    `json:"id,omitempty"`
+			BonusSegmentID string `json:"bonus_segment_id,omitempty"`
+			Title          string `json:"title"`
+			// How much is in it ("500 g", "per stuk") and where AH files it.
+			// A caller storing these offers has no other way to learn either:
+			// a group deal has no product to look up afterwards.
+			Unit               string  `json:"unit,omitempty"`
+			Category           string  `json:"category,omitempty"`
 			OriginalPrice      float64 `json:"original_price,omitempty"`
 			BonusPrice         float64 `json:"bonus_price"`
 			DiscountPercentage float64 `json:"discount_percentage,omitempty"`
@@ -267,6 +275,8 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				ID:             p.ID,
 				BonusSegmentID: p.BonusSegmentID,
 				Title:          p.Title,
+				Unit:           p.UnitSize,
+				Category:       p.Category,
 				OriginalPrice:  p.Price.Was,
 				BonusPrice:     p.Price.Now,
 				BonusMechanism: p.BonusMechanism,
@@ -275,6 +285,58 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				it.DiscountPercentage = (1 - p.Price.Now/p.Price.Was) * 100
 			}
 			results = append(results, it)
+		}
+		return jsonResult(results)
+	})
+}
+
+// --- ah_get_bonus_period ---
+
+// bonusPeriods is the part of the bonus page metadata that says which days the
+// current offers run between. appie-go reads the same document to date its
+// GraphQL calls but keeps the answer to itself, so this asks for it directly.
+type bonusPeriods struct {
+	Periods []struct {
+		BonusStartDate string `json:"bonusStartDate"`
+		BonusEndDate   string `json:"bonusEndDate"`
+	} `json:"periods"`
+}
+
+func registerGetBonusPeriod(s *server.MCPServer, deps Deps) {
+	tool := mcp.NewTool("ah_get_bonus_period",
+		mcp.WithTitleAnnotation("Albert Heijn: Bonus Period"),
+		mcp.WithDescription(
+			"Get the dates the current Albert Heijn bonus runs between. "+
+				"ah_get_bonus_offers returns what is on offer but not until when — this is that answer. "+
+				"Albert Heijn publishes the coming week alongside the running one, so more than one "+
+				"period can come back; they are returned in the order AH lists them, current one first. "+
+				"Returns start_date and end_date per period, as YYYY-MM-DD.",
+		),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if !deps.IsAuthenticated() {
+			return notAuthResult(), nil
+		}
+		if err := refreshTokens(ctx, deps); err != nil {
+			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
+		}
+		c, err := deps.GetClient()
+		if err != nil {
+			return errResult(fmt.Sprintf("Client error: %v", err)), nil
+		}
+
+		var meta bonusPeriods
+		if err := c.DoRequest(ctx, http.MethodGet, "/mobile-services/bonuspage/v3/metadata", nil, &meta); err != nil {
+			return errResult(fmt.Sprintf("Failed to get the bonus period: %v", err)), nil
+		}
+
+		type period struct {
+			StartDate string `json:"start_date"`
+			EndDate   string `json:"end_date"`
+		}
+		results := make([]period, 0, len(meta.Periods))
+		for _, p := range meta.Periods {
+			results = append(results, period{StartDate: p.BonusStartDate, EndDate: p.BonusEndDate})
 		}
 		return jsonResult(results)
 	})
