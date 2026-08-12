@@ -641,7 +641,7 @@ func registerGetProductsBulk(s *server.MCPServer, deps Deps) {
 			"Get details for multiple products by ID in one tool call. "+
 				"Use instead of calling ah_get_product repeatedly — saves tool-call quota. "+
 				"Optionally include nutritional info (calories, fat, protein, etc.) for all products. "+
-				"Max 20 product IDs per call.",
+				"Returns the same fields as ah_get_product, image_url included. Max 20 product IDs per call.",
 		),
 		mcp.WithString("product_ids",
 			mcp.Required(),
@@ -701,6 +701,7 @@ func registerGetProductsBulk(s *server.MCPServer, deps Deps) {
 			NutriScore           string      `json:"nutri_score,omitempty"`
 			IsAvailable          bool        `json:"is_available"`
 			NutritionalInfo      interface{} `json:"nutritional_info,omitempty"`
+			ImageURL             string      `json:"image_url,omitempty"`
 			Error                string      `json:"error,omitempty"`
 		}
 
@@ -771,6 +772,11 @@ func registerGetProductsBulk(s *server.MCPServer, deps Deps) {
 				}
 				if includeNutri && len(p.NutritionalInfo) > 0 {
 					pr.NutritionalInfo = p.NutritionalInfo
+				}
+				// ah_get_product returns one; asking for twenty at a time should
+				// not mean fetching them all again one by one to get the picture.
+				if len(p.Images) > 0 {
+					pr.ImageURL = p.Images[0].URL
 				}
 				results[i] = pr
 
