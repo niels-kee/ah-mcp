@@ -212,7 +212,7 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				"Group deals (e.g. '2+1 gratis', 'Alle yoghurt 25% korting') have id=0 and a non-empty bonus_segment_id — "+
 				"pass that to ah_get_bonus_group_products to see the individual products in the group. "+
 				"Returns id, bonus_segment_id, title, unit, category, original_price, bonus_price, "+
-				"discount_percentage, bonus_mechanism. Use ah_get_bonus_period for the dates these offers run between.",
+				"discount_percentage, bonus_mechanism, image_url. Use ah_get_bonus_period for the dates these offers run between.",
 		),
 		mcp.WithString("limit",
 			mcp.Description("Maximum number of results to return (default 20)"),
@@ -261,6 +261,7 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 			BonusPrice         float64 `json:"bonus_price"`
 			DiscountPercentage float64 `json:"discount_percentage,omitempty"`
 			BonusMechanism     string  `json:"bonus_mechanism,omitempty"`
+			ImageURL           string  `json:"image_url,omitempty"`
 		}
 		results := make([]item, 0)
 		for _, p := range products {
@@ -283,6 +284,12 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 			}
 			if p.Price.Was > 0 && p.Price.Now > 0 {
 				it.DiscountPercentage = (1 - p.Price.Now/p.Price.Was) * 100
+			}
+			// A group deal carries its own picture, so this is filled for the
+			// headlines too — which is the whole reason it is worth returning
+			// here rather than looking each product up afterwards.
+			if len(p.Images) > 0 {
+				it.ImageURL = p.Images[0].URL
 			}
 			results = append(results, it)
 		}
