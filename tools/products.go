@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -125,6 +124,22 @@ func registerSearchProducts(s *server.MCPServer, deps Deps) {
 	})
 }
 
+// bonusDate reads the optional date argument the bonus tools share. Absent, it
+// is today in the machine's own timezone rather than UTC: a bonus period is a
+// Dutch week, and just after midnight those are two different days.
+func bonusDate(req mcp.CallToolRequest) (time.Time, error) {
+	raw := req.GetString("date", "")
+	if raw == "" {
+		return time.Now(), nil
+	}
+
+	date, err := time.ParseInLocation("2006-01-02", raw, time.Local)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("date must be YYYY-MM-DD, got %q", raw)
+	}
+	return date, nil
+}
+
 // --- ah_get_bonus_group_products ---
 
 func registerGetBonusGroupProducts(s *server.MCPServer, deps Deps) {
@@ -139,6 +154,11 @@ func registerGetBonusGroupProducts(s *server.MCPServer, deps Deps) {
 		mcp.WithString("segment_id",
 			mcp.Required(),
 			mcp.Description("Bonus segment ID from the bonus_segment_id field in ah_get_bonus_offers"),
+		),
+		mcp.WithString("date",
+			mcp.Description("Which week the group belongs to, as YYYY-MM-DD; defaults to today. A segment id "+
+				"only means something inside the week it was published for, so pass the same date used for "+
+				"ah_get_bonus_offers — a group from next week's folder opened against this week comes back empty."),
 		),
 	)
 	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -158,7 +178,17 @@ func registerGetBonusGroupProducts(s *server.MCPServer, deps Deps) {
 			return errResult("segment_id is required"), nil
 		}
 
-		products, err := c.GetBonusGroupProducts(ctx, segmentID)
+		date, err := bonusDate(req)
+		if err != nil {
+			return errResult(err.Error()), nil
+		}
+
+		period, err := c.BonusPeriodForDate(ctx, date)
+		if err != nil {
+			return errResult(fmt.Sprintf("Failed to get bonus group products for %s: %v", segmentID, err)), nil
+		}
+
+		products, err := c.GetBonusGroupProductsForPeriod(ctx, segmentID, period)
 		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get bonus group products for %s: %v", segmentID, err)), nil
 		}
@@ -220,6 +250,11 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 		mcp.WithString("query",
 			mcp.Description("Optional keyword filter (Dutch or English) applied client-side, e.g. 'kaas', 'vlees', 'bier'"),
 		),
+		mcp.WithString("date",
+			mcp.Description("Which week to fetch, as YYYY-MM-DD; defaults to today. From Friday, Albert Heijn "+
+				"publishes the coming week alongside the running one — pass a date inside it (see ah_get_bonus_period) "+
+				"to read next week's folder. Pass the same date to ah_get_bonus_group_products when opening its groups."),
+		),
 	)
 	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if !deps.IsAuthenticated() {
@@ -236,17 +271,27 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 		limit := req.GetInt("limit", 20)
 		query := strings.ToLower(req.GetString("query", ""))
 
-		// GetBonusProducts fetches all categories and fails if any one errors.
-		// Fall back to spotlight (featured deals) on error so the tool always
-		// returns something useful.
-		products, err := c.GetBonusProducts(ctx)
+		date, err := bonusDate(req)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] GetBonusProducts failed (%v), falling back to spotlight\n", err)
-			products, err = c.GetSpotlightBonusProducts(ctx)
-			if err != nil {
-				return errResult(fmt.Sprintf("Failed to get bonus products: %v", err)), nil
-			}
+			return errResult(err.Error()), nil
 		}
+
+		// No fallback to spotlight here on purpose. It used to catch the case
+		// where one refused category failed the whole walk, and it turned a
+		// hundred-and-fifty offer folder into the four featured deals of the
+		// week — silently, because a short answer and a complete one look the
+		// same to a caller storing them. appie-go now skips a refused category
+		// instead of abandoning the rest, so anything still reaching here is a
+		// week that genuinely could not be read, and saying so is worth more
+		// than a handful of offers that would overwrite a good one.
+		folder, err := c.GetBonusProductsForDate(ctx, date)
+		if err != nil {
+			return errResult(fmt.Sprintf("Failed to get bonus products: %v", err)), nil
+		}
+		for _, failed := range folder.Failed {
+			fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] bonus %s: %v\n", folder.Period, failed)
+		}
+		products := folder.Products
 
 		type item struct {
 			ID             int    `json:"id,omitempty"`
@@ -299,16 +344,6 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 
 // --- ah_get_bonus_period ---
 
-// bonusPeriods is the part of the bonus page metadata that says which days the
-// current offers run between. appie-go reads the same document to date its
-// GraphQL calls but keeps the answer to itself, so this asks for it directly.
-type bonusPeriods struct {
-	Periods []struct {
-		BonusStartDate string `json:"bonusStartDate"`
-		BonusEndDate   string `json:"bonusEndDate"`
-	} `json:"periods"`
-}
-
 func registerGetBonusPeriod(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_bonus_period",
 		mcp.WithTitleAnnotation("Albert Heijn: Bonus Period"),
@@ -332,8 +367,8 @@ func registerGetBonusPeriod(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Client error: %v", err)), nil
 		}
 
-		var meta bonusPeriods
-		if err := c.DoRequest(ctx, http.MethodGet, "/mobile-services/bonuspage/v3/metadata", nil, &meta); err != nil {
+		published, err := c.GetBonusPeriods(ctx)
+		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get the bonus period: %v", err)), nil
 		}
 
@@ -341,9 +376,9 @@ func registerGetBonusPeriod(s *server.MCPServer, deps Deps) {
 			StartDate string `json:"start_date"`
 			EndDate   string `json:"end_date"`
 		}
-		results := make([]period, 0, len(meta.Periods))
-		for _, p := range meta.Periods {
-			results = append(results, period{StartDate: p.BonusStartDate, EndDate: p.BonusEndDate})
+		results := make([]period, 0, len(published))
+		for _, p := range published {
+			results = append(results, period{StartDate: p.StartDate, EndDate: p.EndDate})
 		}
 		return jsonResult(results)
 	})
