@@ -21,15 +21,24 @@ import (
 var version = "dev"
 
 // appieVersion returns the version of github.com/gwillem/appie-go from build info.
+//
+// A replace directive is reported rather than the version it stands in for. This
+// build runs a fork, and a banner naming the published library while serving
+// patched bonus code would walk the next person reading a journal straight past
+// the thing that changed.
 func appieVersion() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return "unknown"
 	}
 	for _, dep := range info.Deps {
-		if dep.Path == "github.com/gwillem/appie-go" {
-			return dep.Version
+		if dep.Path != "github.com/gwillem/appie-go" {
+			continue
 		}
+		if dep.Replace != nil {
+			return fmt.Sprintf("%s => %s %s", dep.Version, dep.Replace.Path, dep.Replace.Version)
+		}
+		return dep.Version
 	}
 	return "unknown"
 }
