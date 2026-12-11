@@ -335,11 +335,14 @@ func rewriteOAuthResponse(resp *http.Response, localOrigin, targetHost string) e
 		}
 	}
 
-	// Only rewrite bodies for text content types
+	// Only rewrite bodies for text content types. login.ah.nl is a Next.js app: after
+	// login, the /login/ingelogd page arrives as an RSC payload (text/x-component) whose
+	// NEXT_REDIRECT digest carries appie://login-exit?code=..., so that type is rewritten too.
 	ct := resp.Header.Get("Content-Type")
 	if !strings.Contains(ct, "text/html") &&
 		!strings.Contains(ct, "javascript") &&
-		!strings.Contains(ct, "json") {
+		!strings.Contains(ct, "json") &&
+		!strings.Contains(ct, "x-component") {
 		return nil
 	}
 
