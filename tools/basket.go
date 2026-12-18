@@ -370,7 +370,8 @@ func registerRemoveFromShoppingList(s *server.MCPServer, deps Deps) {
 		for _, it := range currentList.Items {
 			pid := it.ProductDetails.Product.WebshopID
 			desc := strings.ToLower(it.Description)
-			if removeByProductID[pid] || removeByName[desc] {
+			title := strings.ToLower(it.ProductDetails.Product.Title)
+			if removeByProductID[pid] || removeByName[desc] || (title != "" && removeByName[title]) {
 				continue // drop this item
 			}
 			keepItems = append(keepItems, keepItem{
@@ -384,17 +385,19 @@ func registerRemoveFromShoppingList(s *server.MCPServer, deps Deps) {
 
 		// Build the removal PATCH payload — quantity 0 signals deletion on the v2 API.
 		type removeItem struct {
-			ProductID   int    `json:"productId,omitempty"`
-			Description string `json:"description,omitempty"`
-			Quantity    int    `json:"quantity"`
-			Type        string `json:"type"`
-			OriginCode  string `json:"originCode"`
+			ProductID     int    `json:"productId,omitempty"`
+			Description   string `json:"description,omitempty"`
+			Quantity      int    `json:"quantity"`
+			Type          string `json:"type"`
+			OriginCode    string `json:"originCode"`
+			StrikeThrough bool   `json:"strikeThrough"` // AH rejects the PATCH (400) without it
 		}
 		var removeItems []removeItem
 		for _, it := range currentList.Items {
 			pid := it.ProductDetails.Product.WebshopID
 			desc := strings.ToLower(it.Description)
-			if removeByProductID[pid] || removeByName[desc] {
+			title := strings.ToLower(it.ProductDetails.Product.Title)
+			if removeByProductID[pid] || removeByName[desc] || (title != "" && removeByName[title]) {
 				oc := it.OriginCode
 				if oc == "" {
 					oc = "PRD"
@@ -526,11 +529,12 @@ func registerClearShoppingList(s *server.MCPServer, deps Deps) {
 			return mcp.NewToolResultText("Shopping list is already empty."), nil
 		}
 		type zeroItem struct {
-			ProductID   int    `json:"productId,omitempty"`
-			Description string `json:"description,omitempty"`
-			Quantity    int    `json:"quantity"`
-			Type        string `json:"type"`
-			OriginCode  string `json:"originCode"`
+			ProductID     int    `json:"productId,omitempty"`
+			Description   string `json:"description,omitempty"`
+			Quantity      int    `json:"quantity"`
+			Type          string `json:"type"`
+			OriginCode    string `json:"originCode"`
+			StrikeThrough bool   `json:"strikeThrough"` // AH rejects the PATCH (400) without it
 		}
 		zeros := make([]zeroItem, 0, len(current.Items))
 		for _, it := range current.Items {
